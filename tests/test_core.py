@@ -80,6 +80,54 @@ def test_tidy_moves_generated_text_into_structure():
 def test_broken_links_rejected():
     with pytest.raises(ValidationError):Recipe(title='Bad',steps=[Step(text='Use {{bad}}',uses=[Usage(id='bad',ingredient_id='missing')])])
     with pytest.raises(ValidationError):Recipe(title='Bad',steps=[Step(text='Use {{bad}}')])
+
+@pytest.mark.parametrize('factor', [0.5, 1, 2])
+@pytest.mark.parametrize('preference', ['metric', 'us'])
+def test_chat_import_repeated_measures_render_once(factor, preference):
+    # Actual shape produced by the Beans on Toast AI import: measurements were
+    # copied into the qualifier as well as the structured quantity/unit fields.
+    recipe = Recipe(title='Classic Beans on Toast', servings=2, ingredients=[
+        Ingredient(id='beans', name='baked beans', amount=Amount(quantity=1, unit='tin', text='1 tin'), equivalent=Amount(quantity=415, unit='g')),
+        Ingredient(id='bread', name='bread', amount=Amount(quantity=4, unit='slices', text='4 slices')),
+        Ingredient(id='butter', name='butter', amount=Amount(quantity=2, unit='tbsp')),
+        Ingredient(id='pepper', name='black pepper', amount=Amount(text='to taste')),
+        Ingredient(id='cheese', name='mature cheddar', amount=Amount(quantity=40, unit='g'), optional=True),
+    ], steps=[Step(text='Toast {{bread}} and spread with {{butter}}.', uses=[
+        Usage(id='bread', ingredient_id='bread'),
+        Usage(id='butter', ingredient_id='butter', mode='amount', amount=Amount(quantity=2, unit='tbsp', text='2 tbsp')),
+    ])])
+    before = recipe.model_dump()
+    view = render(recipe, [], factor, preference)
+    assert view['ingredients'][1]['text'] == f'{4 * factor:g} slice bread'
+    assert view['steps'][0]['text'] == f'Toast {4 * factor:g} slice bread and spread with {2 * factor:g} tbsp butter.'
+    assert view['ingredients'][0]['text'].count('tin') == 1
+    assert {0.5: '208 g', 1: '415 g', 2: '830 g'}[factor] in view['ingredients'][0]['text']
+    assert view['ingredients'][3]['text'] == 'to taste black pepper'
+    assert view['ingredients'][4]['optional'] is True
+    assert recipe.model_dump() == before
+
+def test_import_cleanup_covers_explicit_step_amounts(monkeypatch):
+    from app import importer
+    recipe = Recipe(title='Toast', ingredients=[Ingredient(id='b', name='butter', amount=Amount(quantity=2, unit='tbsp', text='2 tbsp'))],
+        steps=[Step(text='Spread {{b}}.', uses=[Usage(id='b', ingredient_id='b', mode='amount', amount=Amount(quantity=2, unit='tbsp', text='2 tbsp'))])])
+    monkeypatch.setattr(importer, 'extract_recipe', lambda text: (recipe, {'method': 'test'}))
+    cleaned, _ = importer.normalize_recipe('source')
+    assert cleaned.ingredients[0].amount.text == ''
+    assert cleaned.steps[0].uses[0].amount.text == ''
+    # Conflicting source measurements must remain visible for review.
+    for amount in [Amount(quantity=2, unit='tbsp', text='3 tbsp'), Amount(quantity=2, unit='tbsp', text='2 tsp'), Amount(quantity=2, maximum=3, unit='tbsp', text='2 tbsp')]:
+        original_text = amount.text
+        ingredient = Ingredient(id='x', name='oil', amount=amount)
+        assert tidy_ingredient(ingredient).amount.text == original_text
+
+@pytest.mark.parametrize('source, expected_unit, expected_tail', [
+    ('1 tin (415 g) baked beans', 'tin', '(415 g) baked beans'),
+    ('4 slices bread', 'slice', 'bread'),
+    ('2 tins tomatoes', 'tin', 'tomatoes'),
+])
+def test_count_units_in_chat_recipe_text(source, expected_unit, expected_tail):
+    amount, tail = parse_amount(source)
+    assert amount.unit == expected_unit and tail == expected_tail
 def test_conflict_preserved():
     r=oil_recipe();r.ingredients[0].amount.quantity=2
     assert any('do not exactly reconcile' in x for x in warnings(r))

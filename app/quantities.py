@@ -4,7 +4,7 @@ import re
 from fractions import Fraction
 from app.schema import Amount, Recipe
 
-UNITS = {'cups':'cup','tablespoon':'tbsp','tablespoons':'tbsp','tbs':'tbsp','teaspoon':'tsp','teaspoons':'tsp','grams':'g','gram':'g','kilograms':'kg','milliliters':'ml','liters':'l','ounces':'oz','ounce':'oz','pounds':'lb','pound':'lb','cans':'can','cloves':'clove'}
+UNITS = {'cups':'cup','tablespoon':'tbsp','tablespoons':'tbsp','tbs':'tbsp','teaspoon':'tsp','teaspoons':'tsp','grams':'g','gram':'g','kilograms':'kg','milliliters':'ml','liters':'l','ounces':'oz','ounce':'oz','pounds':'lb','pound':'lb','cans':'can','tins':'tin','slices':'slice','pieces':'piece','bunches':'bunch','cloves':'clove'}
 VOLUME = {'cup':240, 'tbsp':15, 'tsp':5, 'ml':1, 'l':1000, 'fl oz':30, 'pint':480, 'quart':960}
 WEIGHT = {'g':1, 'kg':1000, 'oz':28.349523125, 'lb':453.59237}
 FRACTIONS = {'½':'1/2','¼':'1/4','¾':'3/4','⅓':'1/3','⅔':'2/3','⅛':'1/8','⅜':'3/8','⅝':'5/8','⅞':'7/8'}
@@ -34,7 +34,7 @@ def parse_amount(text):
     tail = text[m.end():]
     words = tail.split(' ',1)
     candidate = unit(words[0]) if words else ''
-    known = set(VOLUME)|set(WEIGHT)|{'can','clove','pinch','bunch','slice','piece'}
+    known = set(VOLUME)|set(WEIGHT)|{'can','tin','clove','pinch','bunch','slice','piece'}
     if candidate in known:
         tail = words[1] if len(words)>1 else ''
     else:
@@ -111,6 +111,7 @@ def strip_repeated_quantity(amount, text):
     measure, rest = parse_amount(text)
     if measure.quantity is None: return text
     if not math.isclose(measure.quantity,amount.quantity,rel_tol=1e-9,abs_tol=1e-9): return text
+    if has_range(measure) != has_range(amount): return text
     if measure.maximum is not None and (amount.maximum is None or not math.isclose(measure.maximum,amount.maximum,rel_tol=1e-9,abs_tol=1e-9)): return text
     if measure.unit and amount.unit and unit(measure.unit)!=unit(amount.unit): return text
     remainder = rest.strip(' ,')
@@ -142,9 +143,9 @@ def tidy_ingredient(ingredient):
         if ingredient.equivalent is None:
             measure, rest = parse_amount(ALT_MEASURE.sub('', text))
             if measure.quantity is not None and measure.unit and not rest:
-                if amount.quantity is not None and math.isclose(measure.quantity,amount.quantity,rel_tol=1e-9,abs_tol=1e-9):
-                    text = ''
-                elif measure.quantity != amount.quantity:
+                # Matching numbers with different units are not duplicates, and
+                # different totals in the same unit are a source conflict.
+                if unit(measure.unit) != unit(amount.unit) and measure.quantity != amount.quantity:
                     ingredient.equivalent = measure
                     text = ''
     if text.startswith(','):
@@ -161,9 +162,14 @@ def tidy_recipe(recipe):
     for ingredient in recipe.ingredients: tidy_ingredient(ingredient)
     for step in recipe.steps:
         for use in step.uses:
-            if use.amount is not None: use.amount.unit = unit_text(use.amount.unit)
+            if use.amount is not None:
+                use.amount.text = strip_repeated_quantity(use.amount, use.amount.text.strip())
+                use.amount.unit = unit_text(use.amount.unit)
     return recipe
 def render(recipe, dictionary, factor=1, preference='metric'):
+    # Older imports also need cleanup, before scaling. Work on a copy so viewing
+    # a recipe never changes its stored source or caller-owned model.
+    recipe = tidy_recipe(recipe.model_copy(deep=True))
     lookup={i.id:i for i in recipe.ingredients}
     ingredients=[{'id':i.id,'group':i.group,'text':display(i.amount,i,dictionary,preference,factor),'preparation':i.preparation,'optional':i.optional,'alternatives':i.alternatives} for i in recipe.ingredients]
     steps=[]

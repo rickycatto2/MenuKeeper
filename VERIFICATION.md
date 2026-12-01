@@ -42,3 +42,11 @@ Staged files were checked for the configured API key and prohibited user-data pa
 ## Limits of verification
 
 Responsive behavior was checked using a mobile-sized browser viewport, not a physical iPhone. The test browser did not provide a screen wake lock; the graceful fallback was verified. Actual camera permission and wake-lock behavior depend on Safari/iOS and should be checked on the household phone. Website import can still be blocked by a publisher, and OCR/AI interpretations require source review. No authentication was added, as requested.
+
+## December 1, 2026 — ChatGPT import repeated measurements
+
+A real MCP text import of Classic Beans on Toast stored measurements in both quantity/unit and Amount.text, producing "4 slices 4 slices bread", "1 tin 1 tin", and "2 tbsp 2 tbsp butter" in a step. Count-unit aliases now include tins and slices; the cleanup handles explicit step amounts as well as ingredient totals. Rendering cleans a deep copy before scaling so legacy imports display correctly without mutating the caller. Conflicting amounts and ranges are preserved.
+
+Validation: 42 tests passed and 2 private-PDF tests skipped in an isolated Docker container with no network and a temporary database. Regression coverage includes the affected generated data, half/full/double portions, metric/US order, recipe equivalents, optional ingredients, to-taste qualifiers, and import cleanup. The live public recipe was checked in the browser at original and doubled servings, and the deployed MCP get_recipe returned clean ingredient and step lines.
+
+A SQLite snapshot was saved under backups before deployment. The repair dry run identified two recipes, Classic Beans on Toast and Sweet Potato One Pan Bake. Both were repaired; the follow-up dry run reported zero changes. Recipe IDs, sources, search fields, creation/update timestamps, deletion states, and cooking history were compared against the snapshot and preserved.

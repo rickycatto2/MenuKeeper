@@ -19,7 +19,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import select
 from app.db import Session, RecipeRow
-from app.quantities import ALT_MEASURE, tidy_recipe, unit_text
+from app.quantities import ALT_MEASURE, tidy_recipe, unit_text, strip_repeated_quantity
+from app.schema import Amount
 from app.schema import Recipe
 
 
@@ -42,6 +43,8 @@ def defects(body):
         if (amount.get('unit') or '') != unit_text(amount.get('unit')):
             found.append('unit spelling')
         text = (amount.get('text') or '').strip()
+        if strip_repeated_quantity(Amount.model_validate(amount), text) != text:
+            found.append('repeated quantity text')
         if text.lower().rstrip('.') == 'optional' or '(' in text or text.startswith(',') or ALT_MEASURE.match(text):
             found.append('leaked text')
     return Counter(found)
@@ -64,6 +67,12 @@ def describe(before, after):
             lines.append(f'{name}: optional {bool(old.get("optional"))} -> {bool(new.get("optional"))}')
         if (old.get('equivalent') or {}) != (new.get('equivalent') or {}):
             lines.append(f'{name}: equivalent {old.get("equivalent")} -> {new.get("equivalent")}')
+    for number, (old_step, new_step) in enumerate(zip(before.get('steps', []), after.get('steps', [])), 1):
+        for old_use, new_use in zip(old_step.get('uses', []), new_step.get('uses', [])):
+            old_amount, new_amount = old_use.get('amount') or {}, new_use.get('amount') or {}
+            for field in ('unit', 'text'):
+                if (old_amount.get(field) or '') != (new_amount.get(field) or ''):
+                    lines.append(f'Step {number} / {old_use.get("id")}: {field} {old_amount.get(field)!r} -> {new_amount.get(field)!r}')
     return lines
 
 
