@@ -1,18 +1,7 @@
-﻿import os
 import pytest
-from alembic.config import Config
-from alembic import command
-from fastapi.testclient import TestClient
 from app import auth
-from app.main import app
 
 PASSWORD = 'test-household-pass'
-
-@pytest.fixture(scope='module')
-def client():
-    command.upgrade(Config('alembic.ini'), 'head')
-    with TestClient(app) as c:
-        yield c
 
 @pytest.fixture
 def locked_app(monkeypatch):

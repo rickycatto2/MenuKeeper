@@ -131,6 +131,24 @@ or `{"url":"https://example.com/recipe"}`. File imports use multipart field `fil
 
 Other endpoints: `/api/recipes` (GET/POST), `/api/recipes/{id}` (GET/PUT/DELETE), `/{id}/restore`, `/{id}/history`, `/{id}/image`, and `/api/conversions` (GET/POST/PUT/DELETE). Rendering parameters are `factor` and `preference=metric|us`.
 
+## MCP for chat assistants
+
+The app serves a Model Context Protocol endpoint at `https://recipes.pixelwood.co/mcp?token=<MCP_TOKEN>`, so a chat assistant can save a recipe the household is discussing without anyone copy-pasting it. `MCP_TOKEN` is in `.env`; with it empty the endpoint answers 404 and nothing is reachable.
+
+ChatGPT uses this through a plugin: **Plugins → Add custom MCP server**, paste the full URL including `?token=`, choose **No authentication** (the token is part of the URL, which is why it must stay private), then create and install it. ChatGPT confirms write actions by default, so a save is one tap.
+
+Tools:
+
+| Tool | Type | Purpose |
+| --- | --- | --- |
+| `save_recipe` | write | Save a recipe from a public URL or pasted text; re-saving the same source returns the existing recipe |
+| `search_recipes` | read | Find saved recipes by title, ingredient, tag or cuisine |
+| `get_recipe` | read | Read one recipe with its rendered ingredient lines and steps |
+
+The token grants creating and reading recipes only. It cannot delete, edit, upload images, import files or change the conversion dictionary, and it bypasses the household password only for those two verbs. Rotate it by changing `MCP_TOKEN` in `.env` and running `docker compose up -d --force-recreate`; every client using the old URL stops working. Other MCP clients may send `Authorization: Bearer <token>` instead of the query parameter, and `/mcp/<token>` works too.
+
+Saving through MCP runs the same pipeline as a normal import, including the duplicate guard and the AI normalizer, so it needs `OPENAI_API_KEY` and can take ten to twenty seconds.
+
 ## Tests and private reference PDF
 
 ```powershell

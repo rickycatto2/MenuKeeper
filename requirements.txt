@@ -10,3 +10,4 @@ pypdf==6.8.0
 Pillow==12.1.1
 beautifulsoup4==4.14.3
 pytest==9.0.2
+mcp==1.30.0

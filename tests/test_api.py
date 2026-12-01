@@ -1,18 +1,9 @@
 import io
 from pathlib import Path
 import pytest
-from alembic.config import Config
-from alembic import command
-from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
-from app.main import app
 from app.importer import extract_pdf, local_normalize
 from app.quantities import warnings,render
-
-@pytest.fixture(scope='module')
-def client():
-    command.upgrade(Config('alembic.ini'),'head')
-    with TestClient(app) as c:yield c
 
 def test_crud_search_history_and_restore(client):
     r=client.post('/api/recipes',json={'title':'Verification soup','servings':2,'cuisine':'Italian','category':'Dinner','tags':['weeknight'],'dietary_tags':['vegan'],'total_minutes':20,'notes':'Freezes well','ingredients':[{'id':'oil','name':'olive oil','amount':{'quantity':1,'unit':'tbsp'}}],'steps':[{'text':'Add {{oil}}.','uses':[{'id':'oil','ingredient_id':'oil'}]}]})

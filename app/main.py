@@ -3,6 +3,7 @@ import hashlib
 import os
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
@@ -18,8 +19,15 @@ from app.schema import Recipe, Conversion
 from app.quantities import render, warnings
 from app.importer import extract_pdf, ocr, fetch_url, html_text, normalize_recipe, MAX_BYTES
 from app import auth
+from app.mcp_server import authorized, http as mcp_http, token as mcp_token, mcp as mcp_server
 
-app=FastAPI(title='MenuKeeper',version='1.0.0')
+@asynccontextmanager
+async def lifespan(_app):
+    # The MCP streamable HTTP session manager must run for the mounted tools.
+    async with mcp_server.session_manager.run():
+        yield
+
+app=FastAPI(title='MenuKeeper',version='1.0.0',lifespan=lifespan)
 STATIC=Path(__file__).parent/'static'
 app.mount('/static',StaticFiles(directory=STATIC),name='static')
 
@@ -198,7 +206,7 @@ def import_finish(text,source,extra_warnings=None,metadata=None,image_url=''):
     source['text_hash']=hashlib.sha256(text.encode('utf-8')).hexdigest()
     source['source_key']=source_key(source)
     existing=find_duplicate(source,source['text_hash'])
-    if existing:return JSONResponse({**existing,'duplicate':True},status_code=200)
+    if existing:return {**existing,'duplicate':True}
     recipe,diag=normalize_recipe(text)
     recipe.import_warnings.extend(extra_warnings or [])
     if len(text)>100000:recipe.import_warnings.append('Source exceeds the AI text limit; only the first 100,000 characters were normalized. Review the original.')
@@ -213,48 +221,51 @@ def import_finish(text,source,extra_warnings=None,metadata=None,image_url=''):
     diagnostics={'extracted_text':text,'normalized_recipe':recipe.model_dump(),'validation_warnings':warnings(recipe),**diag}
     (DATA/'diagnostics'/name).write_text(json.dumps(diagnostics,ensure_ascii=False,indent=2),encoding='utf-8')
     source['diagnostics']='/media/diagnostics/'+name
-    return save_new(recipe,source)
+    return {**save_new(recipe,source),'duplicate':False}
 def BeautifulText(text):
     from bs4 import BeautifulSoup
     return BeautifulSoup(str(text),'html.parser').get_text(' ',strip=True)
+def import_from_text(text):
+    source={'type':'text'}
+    path=DATA/'originals'/(uuid.uuid4().hex+'.txt');path.write_text(text,encoding='utf-8');source['file']='/media/originals/'+path.name
+    return import_finish(text,source)
+def import_from_url(url):
+    source={'type':'url','url':url};extra=[];metadata={};image_url=''
+    try:
+        data,content_type,final=fetch_url(url)
+        name=uuid.uuid4().hex
+        if 'application/pdf' in content_type or data.startswith(b'%PDF'):
+            path=DATA/'originals'/(name+'.pdf');path.write_bytes(data)
+            source['file']='/media/originals/'+path.name
+            text,extra=extract_pdf(path)
+        else:
+            path=DATA/'originals'/(name+'.html');path.write_bytes(data)
+            source['file']='/media/originals/'+path.name
+            text,metadata,remote_image=html_text(data)
+            if remote_image:
+                try:
+                    image_data,_,_=fetch_url(urljoin(final,remote_image));ip=DATA/'originals'/(name+'.image');ip.write_bytes(image_data);image_url=image_save(ip)
+                except Exception:extra.append('Source image could not be saved. You can upload a photo.')
+        source['resolved_url']=final
+    except Exception as e:
+        # Retain failed URL attempt and error class without logging sensitive provider details.
+        name=uuid.uuid4().hex+'.json'
+        (DATA/'diagnostics'/name).write_text(json.dumps({'source':source,'error':type(e).__name__}),encoding='utf-8')
+        raise HTTPException(400,'Could not fetch or extract this public recipe URL. Try pasting its text or uploading a PDF.')
+    return import_finish(text,source,extra,metadata,image_url)
 class ImportRequest(BaseModel):
     text:str=Field(default='',max_length=100000)
     url:str=Field(default='',max_length=3000)
+def imported(data):
+    return JSONResponse(data,status_code=200 if data.get('duplicate') else 201)
 @app.post('/api/import',status_code=201)
-def import_text(body:ImportRequest):
+def import_recipe(body:ImportRequest):
     if not body.text.strip() and not body.url:raise HTTPException(400,'Paste recipe text or supply a URL.')
-    source={'type':'text'};extra=[];metadata={};image_url=''
-    if body.url:
-        source={'type':'url','url':body.url}
-        try:
-            data,content_type,final=fetch_url(body.url)
-            name=uuid.uuid4().hex
-            if 'application/pdf' in content_type or data.startswith(b'%PDF'):
-                path=DATA/'originals'/(name+'.pdf');path.write_bytes(data)
-                source['file']='/media/originals/'+path.name
-                text,extra=extract_pdf(path)
-            else:
-                path=DATA/'originals'/(name+'.html');path.write_bytes(data)
-                source['file']='/media/originals/'+path.name
-                text,metadata,remote_image=html_text(data)
-                if remote_image:
-                    try:
-                        image_data,_,_=fetch_url(urljoin(final,remote_image));ip=DATA/'originals'/(name+'.image');ip.write_bytes(image_data);image_url=image_save(ip)
-                    except Exception:extra.append('Source image could not be saved. You can upload a photo.')
-            source['resolved_url']=final
-        except Exception as e:
-            # Retain failed URL attempt and error class without logging sensitive provider details.
-            name=uuid.uuid4().hex+'.json'
-            (DATA/'diagnostics'/name).write_text(json.dumps({'source':source,'error':type(e).__name__}),encoding='utf-8')
-            raise HTTPException(400,'Could not fetch or extract this public recipe URL. Try pasting its text or uploading a PDF.')
-    else:
-        text=body.text
-        path=DATA/'originals'/(uuid.uuid4().hex+'.txt');path.write_text(text,encoding='utf-8');source['file']='/media/originals/'+path.name
-    return import_finish(text,source,extra,metadata,image_url)
+    return imported(import_from_url(body.url) if body.url else import_from_text(body.text))
 @app.post('/api/import/file',status_code=201)
 async def import_file(file:UploadFile=File(...)):
     path,source=await uploaded(file)
-    return await run_in_threadpool(import_saved_file,path,source)
+    return imported(await run_in_threadpool(import_saved_file,path,source))
 
 def import_saved_file(path,source):
     extra=[]
@@ -282,3 +293,19 @@ def media(folder:str,name:str):
     # HTML originals are downloads, never executable pages on the app origin.
     if path.suffix=='.html':return FileResponse(path,media_type='application/octet-stream',filename='original-source.html')
     return FileResponse(path)
+
+async def application(scope,receive,send):
+    """ASGI entry point: /mcp goes to the MCP server, everything else to the app.
+
+    Dispatching before the app keeps the password middleware and its request
+    buffering out of the MCP stream, and keeps /mcp and /mcp/ on the same URL
+    without a redirect.
+    """
+    if scope['type']=='http' and (scope.get('path')=='/mcp' or scope.get('path','').startswith('/mcp/')):
+        if not mcp_token():
+            await JSONResponse({'detail':'MCP is not enabled on this server.'},status_code=404)(scope,receive,send);return
+        if not authorized(scope):
+            await JSONResponse({'detail':'MCP token required.'},status_code=401)(scope,receive,send);return
+        scope=dict(scope);scope['path']='/mcp';scope['raw_path']=b'/mcp'
+        await mcp_http(scope,receive,send);return
+    await app(scope,receive,send)
