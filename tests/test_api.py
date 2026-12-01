@@ -42,6 +42,19 @@ def test_index_versions_static_assets(client):
     version=page.text.split('/static/app.js?v=')[1].split('"')[0]
     assert client.get('/static/app.js?v='+version).status_code==200
 
+def test_repeat_import_returns_the_existing_recipe(client):
+    text='Repeat soup\nIngredients\n1 tbsp olive oil\nInstructions\nAdd olive oil (1 tbsp).'
+    first=client.post('/api/import',json={'text':text})
+    assert first.status_code==201,first.text
+    second=client.post('/api/import',json={'text':text})
+    assert second.status_code==200 and second.json()['duplicate'] is True
+    assert second.json()['id']==first.json()['id']
+    assert len(client.get('/api/recipes',params={'q':'Repeat soup'}).json())==1
+    # Deleting the first copy is the escape hatch: the same source may be imported again.
+    assert client.delete('/api/recipes/'+first.json()['id']).status_code==200
+    third=client.post('/api/import',json={'text':text})
+    assert third.status_code==201 and third.json()['id']!=first.json()['id']
+
 def test_import_text_original_and_diagnostics(client):
     text='Simple oil\nIngredients\n1 tbsp olive oil\nInstructions\nAdd olive oil (1 tbsp).'
     response=client.post('/api/import',json={'text':text})
@@ -92,8 +105,10 @@ def test_conversion_edit_and_boundaries(client):
 
 def test_image_and_scanned_pdf_import(client):
     im=Image.new('RGB',(1000,700),'white')
-    ImageDraw.Draw(im).multiline_text((50,50),'OCR soup\n\nIngredients\n1 tbsp olive oil\n\nInstructions\nAdd olive oil (1 tbsp).',fill='black',font=ImageFont.load_default(size=32),spacing=12)
     for format,mime in [('PNG','image/png'),('PDF','application/pdf')]:
+        # Different text per format: an identical source is reported as a duplicate instead.
+        ImageDraw.Draw(im).rectangle((0,0,1000,700),fill='white')
+        ImageDraw.Draw(im).multiline_text((50,50),f'OCR soup {format}\n\nIngredients\n1 tbsp olive oil\n\nInstructions\nAdd olive oil (1 tbsp).',fill='black',font=ImageFont.load_default(size=32),spacing=12)
         buf=io.BytesIO();im.save(buf,format)
         result=client.post('/api/import/file',files={'file':('scan.'+format.lower(),buf.getvalue(),mime)})
         assert result.status_code==201,result.text

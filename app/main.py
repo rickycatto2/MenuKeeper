@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import re
 import uuid
@@ -178,7 +179,26 @@ async def uploaded(file):
     if ext not in ('.pdf','.jpg','.jpeg','.png','.webp','.heic','.tif','.tiff'):raise HTTPException(400,'Upload a PDF, JPEG, PNG, WebP or TIFF file. Export HEIC as JPEG if unsupported.')
     name=uuid.uuid4().hex+ext;path=DATA/'originals'/name;path.write_bytes(data)
     return path,{'type':'pdf' if ext=='.pdf' else 'image','filename':file.filename,'file':'/media/originals/'+name}
+def source_key(source):
+    """Stable identity for an imported source: the resolved URL, if any."""
+    return (source.get('resolved_url') or source.get('url') or '').strip().rstrip('/').lower()
+def find_duplicate(source,text_hash):
+    """Return the existing recipe payload for the same source or identical text."""
+    key=source_key(source)
+    with Session() as db:
+        rows=db.scalars(select(RecipeRow).where(RecipeRow.household_id==household(),RecipeRow.deleted_at.is_(None))).all()
+        for row in rows:
+            other=row.source or {}
+            if other.get('text_hash')==text_hash:return payload(row)
+            if key and (other.get('source_key') or source_key(other))==key:return payload(row)
+    return None
 def import_finish(text,source,extra_warnings=None,metadata=None,image_url=''):
+    # Checked before normalization so a repeat import costs nothing and cannot
+    # create a second copy of the same source.
+    source['text_hash']=hashlib.sha256(text.encode('utf-8')).hexdigest()
+    source['source_key']=source_key(source)
+    existing=find_duplicate(source,source['text_hash'])
+    if existing:return JSONResponse({**existing,'duplicate':True},status_code=200)
     recipe,diag=normalize_recipe(text)
     recipe.import_warnings.extend(extra_warnings or [])
     if len(text)>100000:recipe.import_warnings.append('Source exceeds the AI text limit; only the first 100,000 characters were normalized. Review the original.')
