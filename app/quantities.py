@@ -14,6 +14,9 @@ PREFIX = re.compile(r'^\s*(?P<a>'+NUM+r')(?:\s*(?:to|–|—|-)\s*(?P<b>'+NUM+r'
 def unit(s):
     s = s.lower().strip().rstrip('.')
     return UNITS.get(s,s)
+def unit_text(value):
+    """Display spelling: canonical short form, lower case (Tbsp and LB -> tbsp, lb)."""
+    return unit(value) if value else ''
 def number(s):
     return sum(float(Fraction(x)) for x in s.split())
 def normalize(s):
@@ -37,19 +40,23 @@ def parse_amount(text):
     else:
         candidate = ''
     return Amount(quantity=number(m['a']),maximum=number(m['b']) if m['b'] else None,unit=candidate),tail.strip()
-def fmt(n):
+def fmt(n, rounded=False):
     if n is None: return ''
-    if abs(n-round(n)) < .00001: return str(round(n))
-    return f'{n:.3f}'.rstrip('0').rstrip('.')
+    if not rounded:
+        if abs(n-round(n)) < .00001: return str(round(n))
+        return f'{n:.3f}'.rstrip('0').rstrip('.')
+    # Converted amounts only: trim conversion noise (226.796 g -> 227 g, 3.527 oz -> 3.53 oz).
+    text = f'{n:.{0 if abs(n) >= 100 else 2}f}'
+    return text.rstrip('0').rstrip('.') if '.' in text else text
 def has_range(a):
     # A maximum equal to the quantity is noise, not a range ("15–15 ml").
     return a.maximum is not None and a.quantity is not None and not math.isclose(a.maximum,a.quantity,rel_tol=1e-9,abs_tol=1e-9)
 def scaled(a, factor):
     return a.model_copy(update={'quantity':None if a.quantity is None else a.quantity*factor,'maximum':None if a.maximum is None else a.maximum*factor})
-def amount_text(a):
-    n = fmt(a.quantity)
-    if has_range(a): n += '–'+fmt(a.maximum)
-    return ' '.join(x for x in (n, a.unit, a.text) if x)
+def amount_text(a, rounded=False):
+    n = fmt(a.quantity, rounded)
+    if has_range(a): n += '–'+fmt(a.maximum, rounded)
+    return ' '.join(x for x in (n, unit_text(a.unit), a.text) if x)
 def match_conversion(name, dictionary):
     name = name.lower().strip()
     return next((c for c in dictionary if name in [s.lower().strip() for s in [c['name'],*c.get('aliases',[])]]),None)
@@ -87,14 +94,75 @@ def display(a, ingredient, dictionary, preference='metric', factor=1):
     first, second = a,eq
     if eq and (unit(eq.unit) in ('g','kg','ml','l')) == (preference=='metric'):
         first,second=eq,a
-    values = amount_text(first)
-    if second: values += ' / '+amount_text(second)
+    # The converted or recipe-supplied alternate is rounded; the source amount is not.
+    values = amount_text(first, first is eq)
+    if second: values += ' / '+amount_text(second, second is eq)
     return (values+' '+ingredient.name).strip()
 def usage_amount(u,i):
     if u.mode=='amount': return u.amount
     if u.mode=='fraction': return scaled(i.amount,u.fraction)
     if u.mode=='mention': return Amount()
     return i.amount
+ALT_MEASURE = re.compile(r'^(?:or\s+)?(?:about|approx\.?|approximately|roughly)\s+', re.I)
+SIZES = ('small','medium','large','extra large','extra-large','jumbo','whole')
+def strip_repeated_quantity(amount, text):
+    """Remove a leading '1.5 cups' / '2 medium' / '1/2' that repeats the amount itself."""
+    if amount.quantity is None: return text
+    measure, rest = parse_amount(text)
+    if measure.quantity is None: return text
+    if not math.isclose(measure.quantity,amount.quantity,rel_tol=1e-9,abs_tol=1e-9): return text
+    if measure.maximum is not None and (amount.maximum is None or not math.isclose(measure.maximum,amount.maximum,rel_tol=1e-9,abs_tol=1e-9)): return text
+    if measure.unit and amount.unit and unit(measure.unit)!=unit(amount.unit): return text
+    remainder = rest.strip(' ,')
+    if not remainder: return ''
+    if remainder.lower() in SIZES or remainder.startswith('('): return remainder
+    return text
+def tidy_ingredient(ingredient):
+    """Move generated noise out of Amount.text so a number is never repeated.
+
+    AI normalization wrote second measures and preparation in the unmeasured
+    qualifier: "1.5 cups (1 can)", "(225 g), cold", "or about 4 cups", "optional".
+    A repeated leading amount is dropped, a parenthetical or "or about" measure
+    becomes the recipe equivalent, a leftover comma fragment becomes preparation,
+    and bare "optional" becomes the optional flag.
+    """
+    amount = ingredient.amount
+    text = ' '.join((amount.text or '').split())
+    if text.lower().rstrip('.') == 'optional':
+        ingredient.optional = True
+        text = ''
+    text = strip_repeated_quantity(amount, text)
+    if text and ingredient.equivalent is None:
+        bracketed = re.search(r'\(([^)]*)\)', text)
+        if bracketed:
+            measure, rest = parse_amount(bracketed.group(1))
+            if measure.quantity is not None and measure.unit and not rest:
+                ingredient.equivalent = measure
+                text = (text[:bracketed.start()] + text[bracketed.end():]).strip()
+        if ingredient.equivalent is None:
+            measure, rest = parse_amount(ALT_MEASURE.sub('', text))
+            if measure.quantity is not None and measure.unit and not rest:
+                if amount.quantity is not None and math.isclose(measure.quantity,amount.quantity,rel_tol=1e-9,abs_tol=1e-9):
+                    text = ''
+                elif measure.quantity != amount.quantity:
+                    ingredient.equivalent = measure
+                    text = ''
+    if text.startswith(','):
+        _, _, tail = text.partition(',')
+        text = ''
+        tail = tail.strip()
+        if tail.lower().rstrip('.') == 'optional': ingredient.optional = True
+        elif tail and not ingredient.preparation: ingredient.preparation = tail
+    amount.text = text
+    amount.unit = unit_text(amount.unit)
+    if ingredient.equivalent is not None: ingredient.equivalent.unit = unit_text(ingredient.equivalent.unit)
+    return ingredient
+def tidy_recipe(recipe):
+    for ingredient in recipe.ingredients: tidy_ingredient(ingredient)
+    for step in recipe.steps:
+        for use in step.uses:
+            if use.amount is not None: use.amount.unit = unit_text(use.amount.unit)
+    return recipe
 def render(recipe, dictionary, factor=1, preference='metric'):
     lookup={i.id:i for i in recipe.ingredients}
     ingredients=[{'id':i.id,'group':i.group,'text':display(i.amount,i,dictionary,preference,factor),'preparation':i.preparation,'optional':i.optional,'alternatives':i.alternatives} for i in recipe.ingredients]

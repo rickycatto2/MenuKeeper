@@ -16,7 +16,7 @@ from pypdf import PdfReader
 from openai import OpenAI
 from pydantic import BaseModel, Field
 from app.schema import Recipe, Ingredient, Step, Usage, Amount
-from app.quantities import parse_amount, normalize, NUM
+from app.quantities import parse_amount, normalize, NUM, tidy_recipe
 
 MAX_BYTES=20*1024*1024
 
@@ -193,6 +193,10 @@ def local_normalize(text):
     return Recipe(title=title[:300],ingredients=ingredients,steps=link_steps(instructions,ingredients),import_warnings=warns)
 
 def normalize_recipe(text):
+    recipe, diagnostics = extract_recipe(text)
+    return tidy_recipe(recipe), diagnostics
+
+def extract_recipe(text):
     from pydantic import ValidationError
     key=os.environ.get('OPENAI_API_KEY','').strip()
     if not key or not text.strip():return local_normalize(text),{'method':'local','errors':[]}

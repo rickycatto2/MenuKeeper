@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 from app.schema import Recipe, Ingredient, Amount, Step, Usage
-from app.quantities import render, warnings, parse_amount, amount_text
+from app.quantities import render, warnings, parse_amount, amount_text, tidy_ingredient, tidy_recipe, unit_text
 from app.importer import local_normalize, fetch_url
 
 def oil_recipe():
@@ -38,15 +38,45 @@ def test_degenerate_range_is_dropped():
     assert Ingredient(id='o',name='o',amount=Amount(quantity=1,unit='Tbsp'),equivalent=Amount(quantity=15,maximum=15,unit='ml')).equivalent.maximum is None
     i=Ingredient(id='oil',name='Olive Oil',amount=Amount(quantity=1,maximum=1,unit='Tbsp'),equivalent=Amount(quantity=15,maximum=15,unit='ml'))
     r=Recipe(title='Oil',ingredients=[i],steps=[Step(text='Add {{o}}.',uses=[Usage(id='o',ingredient_id='oil')])])
-    assert render(r,[],1,'metric')['ingredients'][0]['text']=='15 ml / 1 Tbsp Olive Oil'
-    assert render(r,[],2,'metric')['ingredients'][0]['text']=='30 ml / 2 Tbsp Olive Oil'
+    assert render(r,[],1,'metric')['ingredients'][0]['text']=='15 ml / 1 tbsp Olive Oil'
+    assert render(r,[],2,'metric')['ingredients'][0]['text']=='30 ml / 2 tbsp Olive Oil'
     # Stored bodies written before the fix are still filtered at render time.
     legacy=Amount(quantity=15,unit='ml').model_copy(update={'maximum':15})
     assert amount_text(legacy)=='15 ml'
     # Real ranges keep both ends.
     r.ingredients[0].amount=Amount(quantity=1,maximum=2,unit='Tbsp');r.ingredients[0].equivalent=None
-    assert render(r,[],2,'us')['ingredients'][0]['text']=='2–4 Tbsp Olive Oil'
+    assert render(r,[],2,'us')['ingredients'][0]['text']=='2–4 tbsp Olive Oil'
     assert Amount(quantity=1/3,maximum=0.3333333333,unit='cup').maximum is None
+def test_units_display_in_canonical_form():
+    # Imports kept the model's spelling: "2 Tbsp", "0.5 LB", "0.25 Cups".
+    assert (unit_text('Tbsp'),unit_text('LB'),unit_text('Cups'),unit_text('Cloves'),unit_text('ounces'))==('tbsp','lb','cup','clove','oz')
+    r=Recipe(title='Pasta',ingredients=[Ingredient(id='p',name='rigatoni',amount=Amount(quantity=0.5,unit='LB')),Ingredient(id='c',name='cream',amount=Amount(quantity=0.25,unit='Cups'))])
+    assert [i['text'] for i in render(r,[],1,'us')['ingredients']]==['0.5 lb / 227 g rigatoni','0.25 cup cream']
+def test_converted_amounts_are_rounded_not_the_source():
+    oz=Recipe(title='Cheese',ingredients=[Ingredient(id='m',name='mascarpone cheese',amount=Amount(quantity=8,unit='oz'))])
+    assert render(oz,[])['ingredients'][0]['text']=='227 g / 8 oz mascarpone cheese'
+    grams=Recipe(title='Yeast',ingredients=[Ingredient(id='y',name='yeast',amount=Amount(quantity=5,unit='g'))])
+    assert render(grams,[],1,'us')['ingredients'][0]['text']=='0.18 oz / 5 g yeast'
+    # A source quantity keeps its precision; only conversions are rounded.
+    source=Recipe(title='Spice',ingredients=[Ingredient(id='c',name='cinnamon',amount=Amount(quantity=0.125,unit='tsp'))])
+    assert render(source,[])['ingredients'][0]['text']=='0.125 tsp cinnamon'
+def test_tidy_moves_generated_text_into_structure():
+    mascarpone=Ingredient(id='m',name='mascarpone cheese',amount=Amount(quantity=8,unit='oz',text='(225 g), cold'),preparation='cold')
+    tidy_ingredient(mascarpone)
+    assert (mascarpone.amount.text,mascarpone.equivalent.quantity,mascarpone.equivalent.unit)==('',225,'g')
+    assert render(Recipe(title='Cake',ingredients=[mascarpone]),[])['ingredients'][0]['text']=='225 g / 8 oz mascarpone cheese'
+    broth=Ingredient(id='b',name='beef broth',amount=Amount(quantity=32,unit='Oz',text='or about 4 cups'))
+    tidy_ingredient(broth)
+    assert (broth.amount.text,broth.equivalent.quantity,broth.equivalent.unit)==('',4,'cup')
+    assert render(Recipe(title='Pasta',ingredients=[broth]),[])['ingredients'][0]['text']=='32 oz / 4 cup beef broth'
+    cinnamon=Ingredient(id='c',name='cinnamon',amount=Amount(quantity=1,unit='tsp',text='optional'))
+    tidy_ingredient(cinnamon)
+    assert (cinnamon.optional,cinnamon.amount.text)==(True,'')
+    salt=Ingredient(id='s',name='salt',amount=Amount(text='to taste'))
+    assert tidy_ingredient(salt).amount.text=='to taste'
+    steps=[Step(text='Add {{o}}.',uses=[Usage(id='o',ingredient_id='m',amount=Amount(quantity=8,unit='Oz'))])]
+    tidy_recipe(Recipe(title='Cake',ingredients=[mascarpone],steps=steps))
+    assert steps[0].uses[0].amount.unit=='oz'
 def test_broken_links_rejected():
     with pytest.raises(ValidationError):Recipe(title='Bad',steps=[Step(text='Use {{bad}}',uses=[Usage(id='bad',ingredient_id='missing')])])
     with pytest.raises(ValidationError):Recipe(title='Bad',steps=[Step(text='Use {{bad}}')])
