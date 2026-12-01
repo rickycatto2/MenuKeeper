@@ -34,6 +34,14 @@ def test_crud_search_history_and_restore(client):
     assert client.post(url+'/restore').status_code==200
     assert client.get(url).json()['recipe']['title']=='Updated soup'
 
+def test_index_versions_static_assets(client):
+    # Cloudflare caches /static for hours; the shell must point at a new URL per build.
+    page=client.get('/')
+    assert page.status_code==200 and page.headers['cache-control']=='no-store'
+    assert '/static/app.js?v=' in page.text and '/static/style.css?v=' in page.text
+    version=page.text.split('/static/app.js?v=')[1].split('"')[0]
+    assert client.get('/static/app.js?v='+version).status_code==200
+
 def test_import_text_original_and_diagnostics(client):
     text='Simple oil\nIngredients\n1 tbsp olive oil\nInstructions\nAdd olive oil (1 tbsp).'
     response=client.post('/api/import',json={'text':text})

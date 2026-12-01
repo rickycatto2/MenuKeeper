@@ -32,9 +32,12 @@ Docker Desktop must be running. Enable its normal start-at-login setting if want
 OPENAI_API_KEY=your-key-here
 OPENAI_MODEL=gpt-4.1-mini
 PUBLIC_ORIGIN=https://recipes.pixelwood.co
+HOUSEHOLD_PASSWORD=your-household-password
 ```
 
 The model is configurable. The key is read only on the server. It is never returned by the API, inserted into frontend JavaScript, or included in import diagnostics. After changing `.env`, run `docker compose up -d --force-recreate`. `/api/health` reports only whether a key is configured, not whether the account has credit.
+
+`HOUSEHOLD_PASSWORD` protects every change while leaving reading open: saving, importing, deleting, restoring, history, photos and the conversion dictionary all require it. A correct password sets a signed, HttpOnly cookie on that browser for 30 days; changing the password invalidates every device. Scripts and iOS Shortcuts may send the password as an `X-Edit-Password` header instead. With the variable empty or absent, the app behaves as v1 did and anyone who can reach it may make changes. The password never appears in the frontend bundle or the API, and repeated wrong attempts from one address are throttled.
 
 No key is required for viewing, searching, scaling, editing, conversions or Cook Mode. Without a key, text/PDF extraction and local image OCR still work. Less structured imports are flagged for manual review.
 

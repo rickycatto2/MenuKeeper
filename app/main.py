@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -16,10 +16,15 @@ from app.db import DATA, Session, RecipeRow, HistoryRow, ConversionRow, now
 from app.schema import Recipe, Conversion
 from app.quantities import render, warnings
 from app.importer import extract_pdf, ocr, fetch_url, html_text, normalize_recipe, MAX_BYTES
+from app import auth
 
 app=FastAPI(title='MenuKeeper',version='1.0.0')
 STATIC=Path(__file__).parent/'static'
 app.mount('/static',StaticFiles(directory=STATIC),name='static')
+
+def editing(request):
+    """True when changes are allowed: no password set, or a valid cookie/header."""
+    return not auth.locked() or auth.valid(request.cookies.get(auth.COOKIE)) or auth.header_ok(request.headers.get(auth.HEADER))
 
 @app.middleware('http')
 async def boundaries(request:Request,call_next):
@@ -28,6 +33,7 @@ async def boundaries(request:Request,call_next):
         allowed={os.environ.get('PUBLIC_ORIGIN','https://recipes.pixelwood.co'),'http://localhost:5059','http://127.0.0.1:5059'}
         if origin and origin not in allowed:return JSONResponse({'detail':'Cross-origin changes are not allowed.'},403)
         if int(request.headers.get('content-length','0'))>MAX_BYTES+65536:return JSONResponse({'detail':'Maximum upload size is 20 MB.'},413)
+        if request.url.path!='/api/session' and not editing(request):return JSONResponse({'detail':'Editing is locked. Enter the household password to save changes.','locked':True},401)
     response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='no-referrer'
@@ -35,11 +41,43 @@ async def boundaries(request:Request,call_next):
     return response
 
 @app.get('/')
-def index():return FileResponse(STATIC/'index.html')
+def index():
+    # Version the asset URLs from their mtimes: Cloudflare caches /static for four
+    # hours, so a new build must change the URL or browsers keep old JavaScript.
+    html=(STATIC/'index.html').read_text(encoding='utf-8')
+    version=str(int(max((STATIC/'app.js').stat().st_mtime,(STATIC/'style.css').stat().st_mtime)))
+    for asset in ('app.js','style.css'):
+        html=html.replace('/static/'+asset,'/static/'+asset+'?v='+version)
+    return HTMLResponse(html,headers={'Cache-Control':'no-store'})
 @app.get('/api/health')
 def health():
     with Session() as db:db.execute(select(RecipeRow.id).limit(1))
     return {'status':'ok','ai_enabled':bool(os.environ.get('OPENAI_API_KEY','').strip())}
+
+@app.get('/api/session')
+def session(request:Request):
+    return {'locked':auth.locked(),'editing':editing(request)}
+class Unlock(BaseModel):
+    password:str=Field(default='',max_length=200)
+@app.post('/api/session')
+def unlock(body:Unlock,request:Request):
+    if not auth.locked():return {'locked':False,'editing':True}
+    # Behind the tunnel every request arrives from 127.0.0.1, so throttle on the
+    # caller Cloudflare reports. One noisy client cannot lock out the household.
+    host=request.headers.get('cf-connecting-ip') or (request.client.host if request.client else 'local')
+    if auth.throttled(host):return JSONResponse({'detail':'Too many attempts. Try again in ten minutes.'},429,headers={'Retry-After':'600'})
+    if not auth.correct(body.password):
+        auth.failed(host)
+        return JSONResponse({'detail':'That password is not right.'},401)
+    auth.clear(host)
+    response=JSONResponse({'locked':True,'editing':True})
+    response.set_cookie(**auth.cookie(request,auth.issue()))
+    return response
+@app.delete('/api/session')
+def lock(request:Request):
+    response=JSONResponse({'locked':auth.locked(),'editing':not auth.locked()})
+    response.delete_cookie(auth.COOKIE,path='/')
+    return response
 
 def household():
     # Single authorization boundary to replace when accounts are introduced.
