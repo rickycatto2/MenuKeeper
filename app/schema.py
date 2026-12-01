@@ -1,5 +1,6 @@
 from typing import Literal
 from pydantic import BaseModel, Field, model_validator
+import math
 import re
 
 class Amount(BaseModel):
@@ -10,6 +11,11 @@ class Amount(BaseModel):
 
     @model_validator(mode='after')
     def check_range(self):
+        # A range that never leaves its starting value is not a range. Generated
+        # imports used to repeat the quantity as the maximum, which rendered as
+        # "15–15 ml". Drop it (float noise included) before checking the order.
+        if self.maximum is not None and self.quantity is not None and math.isclose(self.maximum, self.quantity, rel_tol=1e-9, abs_tol=1e-9):
+            self.maximum = None
         if self.maximum is not None and (self.quantity is None or self.maximum < self.quantity):
             raise ValueError('Range maximum must be at least the starting quantity')
         return self

@@ -1,4 +1,5 @@
 """One deterministic quantity engine for both the list and step references."""
+import math
 import re
 from fractions import Fraction
 from app.schema import Amount, Recipe
@@ -40,11 +41,14 @@ def fmt(n):
     if n is None: return ''
     if abs(n-round(n)) < .00001: return str(round(n))
     return f'{n:.3f}'.rstrip('0').rstrip('.')
+def has_range(a):
+    # A maximum equal to the quantity is noise, not a range ("15–15 ml").
+    return a.maximum is not None and a.quantity is not None and not math.isclose(a.maximum,a.quantity,rel_tol=1e-9,abs_tol=1e-9)
 def scaled(a, factor):
     return a.model_copy(update={'quantity':None if a.quantity is None else a.quantity*factor,'maximum':None if a.maximum is None else a.maximum*factor})
 def amount_text(a):
     n = fmt(a.quantity)
-    if a.maximum is not None: n += '–'+fmt(a.maximum)
+    if has_range(a): n += '–'+fmt(a.maximum)
     return ' '.join(x for x in (n, a.unit, a.text) if x)
 def match_conversion(name, dictionary):
     name = name.lower().strip()
@@ -73,11 +77,11 @@ def display(a, ingredient, dictionary, preference='metric', factor=1):
     base = ingredient.amount
     if ingredient.equivalent and base.quantity and a.quantity is not None and unit(base.unit)==unit(a.unit):
         eq=scaled(ingredient.equivalent,a.quantity/base.quantity)
-        if a.maximum is not None:
+        if has_range(a):
             eq.maximum=ingredient.equivalent.quantity*a.maximum/base.quantity if ingredient.equivalent.quantity is not None else None
     elif ingredient.equivalent and ingredient.equivalent.quantity and a.quantity is not None and unit(ingredient.equivalent.unit)==unit(a.unit):
         eq=scaled(base,a.quantity/ingredient.equivalent.quantity)
-        if a.maximum is not None: eq.maximum=base.quantity*a.maximum/ingredient.equivalent.quantity if base.quantity is not None else None
+        if has_range(a): eq.maximum=base.quantity*a.maximum/ingredient.equivalent.quantity if base.quantity is not None else None
     metric = unit(a.unit) in ('g','kg','ml','l')
     if eq is None: eq=convert(a,ingredient.name,dictionary,'us' if metric else 'metric')
     first, second = a,eq

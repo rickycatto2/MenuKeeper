@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 from app.schema import Recipe, Ingredient, Amount, Step, Usage
-from app.quantities import render, warnings, parse_amount
+from app.quantities import render, warnings, parse_amount, amount_text
 from app.importer import local_normalize, fetch_url
 
 def oil_recipe():
@@ -32,6 +32,21 @@ def test_ranges_and_fraction():
     a,_=parse_amount('1½ cups flour');assert a.quantity==1.5
     r=oil_recipe();r.steps=[Step(text='Use {{half}}',uses=[Usage(id='half',ingredient_id='oil',mode='fraction',fraction=.5)])]
     assert render(r,[],2)['steps'][0]['text']=='Use 3 tbsp olive oil'
+def test_degenerate_range_is_dropped():
+    # Generated imports used to copy the quantity into maximum, rendering "15–15 ml".
+    assert Amount(quantity=15,maximum=15,unit='ml').maximum is None
+    assert Ingredient(id='o',name='o',amount=Amount(quantity=1,unit='Tbsp'),equivalent=Amount(quantity=15,maximum=15,unit='ml')).equivalent.maximum is None
+    i=Ingredient(id='oil',name='Olive Oil',amount=Amount(quantity=1,maximum=1,unit='Tbsp'),equivalent=Amount(quantity=15,maximum=15,unit='ml'))
+    r=Recipe(title='Oil',ingredients=[i],steps=[Step(text='Add {{o}}.',uses=[Usage(id='o',ingredient_id='oil')])])
+    assert render(r,[],1,'metric')['ingredients'][0]['text']=='15 ml / 1 Tbsp Olive Oil'
+    assert render(r,[],2,'metric')['ingredients'][0]['text']=='30 ml / 2 Tbsp Olive Oil'
+    # Stored bodies written before the fix are still filtered at render time.
+    legacy=Amount(quantity=15,unit='ml').model_copy(update={'maximum':15})
+    assert amount_text(legacy)=='15 ml'
+    # Real ranges keep both ends.
+    r.ingredients[0].amount=Amount(quantity=1,maximum=2,unit='Tbsp');r.ingredients[0].equivalent=None
+    assert render(r,[],2,'us')['ingredients'][0]['text']=='2–4 Tbsp Olive Oil'
+    assert Amount(quantity=1/3,maximum=0.3333333333,unit='cup').maximum is None
 def test_broken_links_rejected():
     with pytest.raises(ValidationError):Recipe(title='Bad',steps=[Step(text='Use {{bad}}',uses=[Usage(id='bad',ingredient_id='missing')])])
     with pytest.raises(ValidationError):Recipe(title='Bad',steps=[Step(text='Use {{bad}}')])
